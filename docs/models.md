@@ -42,7 +42,17 @@ providers:
 
 `provider-id` is the canonical provider key used across selection and auth lookup.
 
-`providers` is the only root key the registry consumes. Unknown root keys are not rejected by the current schema, but do not configure model behavior.
+`providers` is the only root key that configures model behavior. `providerIcons` sets picker marks (below). Unknown root keys are not rejected by the current schema.
+
+### Provider icons (`providerIcons`)
+
+```yaml
+providerIcons:
+   my-provider: provider-icons/my-provider-1a2b3c4d.png
+   other-gateway: provider:openai
+```
+
+Each entry sets a provider's mark in Tern's pickers (and, with `composer.providerIcon`, its composer model chip): an icon name (`cpu`), another provider's logo (`provider:openai`), or a picture file (`.png`, `.jpg`, `.gif`, `.webp`, `.bmp`, `.ico`, …; relative to `models.yml`'s directory, `~` expands), scaled to a 64×64 square. The `/model` hub's `Set icon` (F7) writes it. The map lives outside `providers` so builds that predate it, which reject a provider entry holding nothing they know, still load the file.
 
 ## Provider-level fields
 
@@ -571,7 +581,9 @@ If `llama.cpp` is not explicitly configured, registry adds an implicit discovera
 
 Runtime discovery calls llama.cpp model endpoints and synthesizes model entries with local defaults.
 
-The provider `api` is the default for discovered models; catalog rules can override it per model class. Qwen-class models on any `discovery.type: llama.cpp` provider (implicit or explicit) are discovered as `openai-completions`, because the Responses API cannot carry the chat template's thinking controls (`enable_thinking` / `chat_template_kwargs`). The override lives in `packages/catalog/src/compat/rules/providers/llama.cpp.kdl` (`discovery-api`).
+The provider `api` is the default for discovered chat models; catalog rules can override it per model class. Qwen-class chat models on any `discovery.type: llama.cpp` provider (implicit or explicit) are discovered as `openai-completions`, because the Responses API cannot carry the chat template's thinking controls (`enable_thinking` / `chat_template_kwargs`). The override lives in `packages/catalog/src/compat/rules/providers/llama.cpp.kdl` (`discovery-api`).
+
+Models that advertise `decisions` in `architecture.output_modalities` are discovered as native `typesafe` judges, not chat models. Set `modelRoles.judge` to `llama.cpp/<model-id>` to use them.
 
 After a first response loads a lazy llama.cpp model, OMP re-probes its runtime context and input
 metadata. Explicit custom-model and `modelOverrides` limits take precedence over that probe.

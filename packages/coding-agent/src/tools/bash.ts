@@ -62,7 +62,7 @@ import type {
 	ClientBridgeTerminalHandle,
 	ClientBridgeTerminalOutput,
 } from "../session/client-bridge";
-import { DEFAULT_MAX_BYTES, enforceInlineByteCap } from "./streaming-output";
+import { DEFAULT_MAX_BYTES, enforceInlineByteCap, saveOutputArtifact } from "./streaming-output";
 import { resolveCliEntryCmd } from "../subprocess/worker-client";
 import { TerminalGraphicsDecoder } from "../utils/terminal-graphics";
 import { appendImageLinks } from "../utils/image-temp";
@@ -76,11 +76,9 @@ import { hostCommandUrls, urlBacking } from "./bash-host-urls";
 import { bashInterception } from "./bash-interceptor";
 import { rewriteGitWorktreeAdd } from "./bash-worktree-rewrite";
 import { canUseInteractiveBashPty } from "./bash-pty-selection";
-import { resolveEvalBackends } from "./eval-backends";
 import { invalidateGithubCacheForBashCommand, invalidateGithubCacheForBashResult } from "./gh-cache-invalidation";
 import { serviceLogs, startService, type ServiceReady } from "../launch/services";
 import { O2CTL_COMMAND, runO2ctlCommand } from "../launch/o2ctl-command";
-import { findHintVisible } from "./jfind";
 import { formatArtifactErrorNotice } from "./output-meta-format";
 import { formatOutputNotice } from "./output-meta-format";
 import { outputMeta, resolveInlineByteCapBudget } from "./output-meta";
@@ -106,15 +104,7 @@ import { toolResult } from "./tool-result";
 import { clampTimeout, TOOL_TIMEOUTS } from "./tool-timeouts";
 import type { ToolCommandDispatch } from "./tool-commands";
 
-import {
-	cfgAstEditEnabled,
-	cfgAstGrepEnabled,
-	cfgAsyncEnabled,
-	cfgGlobEnabled,
-	cfgGrepEnabled,
-	cfgLaunchEnabled,
-	cfgToolsMaxTimeout,
-} from "./settings";
+import { cfgAsyncEnabled, cfgLaunchEnabled, cfgToolsMaxTimeout } from "./settings";
 import {
 	type BashApprovalPatternRule,
 	type BashPatternApproval,
@@ -128,7 +118,6 @@ import {
 	cfgBashPatterns,
 } from "../exec/settings";
 import { cfgDisplayShellVisualization } from "../modes/settings";
-import { cfgSkillful } from "../session/settings";
 import { cfgWorktreeClone, ovnfsCommand } from "../task/settings";
 import { sessionShellSpeech } from "../tts/shell-speech";
 import { nativeShapingOff, shapeToolText, shapingExperiment } from "../spotlight";
@@ -538,17 +527,6 @@ function resolveBashPatternDecision(
 	return { kind: "unmatched" };
 }
 
-async function saveBashOriginalArtifact(session: ToolSession, originalText: string): Promise<string | undefined> {
-	try {
-		const alloc = await session.allocateOutputArtifact?.();
-		if (!alloc?.path || !alloc.id) return undefined;
-		await Bun.write(alloc.path, originalText);
-		return alloc.id;
-	} catch {
-		return undefined;
-	}
-}
-
 const BASH_TIMEOUT_DESCRIPTION = `timeout in seconds; 0 disables the command deadline; nonzero values are clamped to ${TOOL_TIMEOUTS.bash.min}-${TOOL_TIMEOUTS.bash.max}`;
 
 // Blank stays valid: some tool-call layers spell an unset field as "".
@@ -857,6 +835,9 @@ class ToolCommandRecorder {
 	}
 }
 
+// Signal name → number from the OS table. A Map holds only the table's own names, so a wire name the table lacks misses without a cast.
+const SIGNAL_NUMBERS: ReadonlyMap<string, number> = new Map(Object.entries(os.constants.signals));
+
 /**
  * Bash tool implementation.
  *
@@ -1099,8 +1080,6 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 	readonly label = "Bash";
 	readonly loadMode = "essential";
 	get description(): string {
-		const evalBackends = resolveEvalBackends(this.session);
-		const isToolActive = (name: string, fallback: boolean): boolean => this.session.isToolActive?.(name) ?? fallback;
 		const shellConfig = this.session.settings.getShellConfig();
 		const approvalPatternsActive =
 			canToolAllowAvoidPrompt("bash", "exec", { settings: this.session.settings }) &&
@@ -1114,24 +1093,10 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			approvalPatternsActive,
 			allowCompoundCommands:
 				cfgBashAllowCompoundCommands.get(this.session.settings) && bashApprovalDialect(shellConfig.shell) !== null,
-			hasAstGrep: isToolActive("ast_grep", cfgAstGrepEnabled.get(this.session.settings)),
-			hasAstEdit: isToolActive("ast_edit", cfgAstEditEnabled.get(this.session.settings)),
-			hasGrep: isToolActive("grep", cfgGrepEnabled.get(this.session.settings)),
-			hasGlob: isToolActive("glob", cfgGlobEnabled.get(this.session.settings)),
-			hasFind: findHintVisible(this.session),
-			hasRead: isToolActive("read", true),
-			// Frozen at the last prompt rebuild (managed sessions). SDK consumers
-			// building a bare ToolSession lack the rebuild lifecycle, so fall back
-			// to the derived form (skillful && skills) instead of dropping the hint.
-			hasSkills:
-				(this.session.skillHintVisible ??
-					(cfgSkillful.get(this.session.settings) && (this.session.skills?.length ?? 0) > 0)) === true,
 			hasLaunch: this.#launchEnabled,
 			hasPty: this.#ptyAvailable || this.#launchEnabled,
-			hasEval: isToolActive("eval", evalBackends.python || evalBackends.js),
 			// The embedded shell's session env is the shell config env (see bash-executor).
 			builtins: shellBuiltins(shellConfig.env),
-			isWindows: process.platform === "win32",
 		});
 	}
 	/** Schema variant for the live `async.enabled` and `launch.enabled` settings and PTY availability. */
@@ -1472,7 +1437,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			maxBytes: resolveInlineByteCapBudget(this.session.settings),
 			saveArtifact: result.artifactError
 				? undefined
-				: (full: string) => result.artifactId ?? saveBashOriginalArtifact(this.session, full),
+				: (full: string) => result.artifactId ?? saveOutputArtifact(this.session, full),
 		};
 
 		if (isTimeout) {
@@ -1784,7 +1749,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 									});
 								}
 							: undefined,
-						onMinimizedSave: originalText => saveBashOriginalArtifact(this.session, originalText),
+						onMinimizedSave: originalText => saveOutputArtifact(this.session, originalText),
 						streams,
 						onStart: probe => {
 							pids = probe;
@@ -2551,10 +2516,15 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 					});
 				}
 
-				// Map exit status: null exitCode with a signal → treat as signal kill (137).
+				// Map exit status: null exitCode with a signal → 128 + the signal's number (shell convention).
+				// A name the OS table does not contain keeps the bare 128, so the kill never reads as success.
 				const rawExitCode = exitStatus.exitCode;
 				const exitCode: number | undefined =
-					rawExitCode != null ? rawExitCode : exitStatus.signal ? 137 : undefined;
+					rawExitCode != null
+						? rawExitCode
+						: exitStatus.signal
+							? 128 + (SIGNAL_NUMBERS.get(exitStatus.signal) ?? 0)
+							: undefined;
 
 				const decoded = await bridgeGraphics.finish(finalOutput.output);
 				const outputText = await appendImageLinks(decoded.text, decoded.images);
@@ -2679,7 +2649,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 									emitFrame();
 								}
 							: undefined,
-					onMinimizedSave: originalText => saveBashOriginalArtifact(this.session, originalText),
+					onMinimizedSave: originalText => saveOutputArtifact(this.session, originalText),
 				});
 		const wallTimeMs = performance.now() - wallTimeStart;
 		if (result.cancelled) {
