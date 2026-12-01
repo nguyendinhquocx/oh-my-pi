@@ -307,9 +307,10 @@ const RULE_LINE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 /**
  * The first line of model-written markdown that says something, as plain
  * text: fences and rules skipped, quote, heading and list markers dropped,
- * inline markup stripped. Empty when no line has text.
+ * inline markup stripped. Empty when no line has text. The tray's outcome
+ * lines and the fleet's receipts ({@link FleetThreads}) read through it.
  */
-function plainLine(lines: readonly string[]): string {
+export function plainLine(lines: readonly string[]): string {
 	for (const raw of lines) {
 		if (FENCE_LINE.test(raw) || RULE_LINE.test(raw)) continue;
 		const text = raw
@@ -623,7 +624,7 @@ function callTarget(args: string | undefined, argsKey: string | undefined): TspF
 
 /** An open call closed at `t1`. */
 function callSpan(call: NonNullable<TapeLog["call"]>, t1: number, state: TspTapeState): TapeSpan {
-	return { t0: call.t0, t1, state, label: call.label, target: call.target };
+	return { t0: call.t0, t1, state, label: call.label, target: call.target, tool: call.tool };
 }
 
 /** Close a span into `log`, keeping the newest {@link TAPE_SPAN_LIMIT}. */
@@ -667,6 +668,7 @@ function recordAgent(
 				state: call.isError ? "err" : "ok",
 				label: open?.label ?? callLabel(call.tool, call.args, call.argsKey),
 				target: open?.target ?? callTarget(call.args, call.argsKey),
+				tool: call.tool,
 			});
 			log.lastEnd = call.endMs;
 		}
@@ -710,6 +712,7 @@ function recordAgent(
 		state: status === "failed" ? "err" : "ok",
 		label,
 		target: undefined,
+		tool: undefined,
 	});
 	log.lastEnd = end;
 }
@@ -1222,7 +1225,14 @@ export function buildTape(input: TrayInput, memory: TrayMemory, items: readonly 
 		const log = memory.tape.get(`agent:${ref}`);
 		const spans: TapeSpan[] = log ? [...log.spans] : [];
 		if (log?.call)
-			spans.push({ t0: log.call.t0, t1: undefined, state: "run", label: log.call.label, target: log.call.target });
+			spans.push({
+				t0: log.call.t0,
+				t1: undefined,
+				state: "run",
+				label: log.call.label,
+				target: log.call.target,
+				tool: log.call.tool,
+			});
 		spans.sort((a, b) => a.t0 - b.t0);
 		if (spans[0]) start = Math.min(start, spans[0].t0);
 		lanes.push({ ref, name, kind: "agent", status, meta, spans });
@@ -1255,6 +1265,7 @@ export function buildTape(input: TrayInput, memory: TrayMemory, items: readonly 
 								? `${item.command || item.name}: ${item.why}`
 								: item.command || item.name,
 						target: undefined,
+						tool: undefined,
 					},
 				],
 			});
@@ -1427,6 +1438,8 @@ export interface TrayHost {
 	main(): TrayMain;
 	/** Focus agent `id`'s session, as the hub's Open transcript does. */
 	focusAgent(id: string): void;
+	/** Open the agent hub, as the HUD pill's agents segment does (`agents.open` on the tray). */
+	showAgentHub(): void;
 	/** The jobs sheet, on job `selected` when it lists it. */
 	showJobsSheet(selected?: string): void;
 	/** Address the composer's draft to agent `id` and focus it (Steer). */
@@ -1540,8 +1553,8 @@ export class TrayFeed {
 	}
 
 	/**
-	 * Handle one act from the tray, the Tape, a thread or a receipt: `act` with its value (a card's
-	 * ref; `on`/`off` for `fleet.tape`).
+	 * Handle one act from the tray, the Tape, a thread, a receipt, a mention chip or a wait card's
+	 * agent (`fleet.open`): `act` with its value (a card's ref; `on`/`off` for `fleet.tape`).
 	 */
 	act(act: string, ref: string): void {
 		const item = ref ? this.items.find(candidate => candidate.ref === ref) : undefined;
@@ -1560,6 +1573,15 @@ export class TrayFeed {
 					this.#host.killAgent(ref);
 				}
 				return;
+			case "fleet.open": {
+				// A mention opens its agent's chat, as the card's Open does, so the MAIN bar and the viewed
+				// card say where the user is and lead back; an item with no chat unfolds as `tray.thread`.
+				const openable = item ? item.item === "agent" && item.openable : this.#doneEntry(ref)?.openable;
+				if (!openable) return this.act("tray.thread", ref);
+				this.#model.peek.set(undefined);
+				this.#host.focusAgent(ref);
+				return;
+			}
 			case "tray.thread":
 				if (!ref || ref === "done") return;
 				this.#model.peek.set(undefined);
@@ -1613,6 +1635,9 @@ export class TrayFeed {
 				return;
 			case "jobs.open":
 				this.#host.showJobsSheet();
+				return;
+			case "agents.open":
+				this.#host.showAgentHub();
 				return;
 		}
 	}
