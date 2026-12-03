@@ -12,6 +12,13 @@ on:
             description: "Skip npm publish"
             type: boolean
             default: false
+         # A main push takes the mode from its release commit's `Signing:`
+         # line (scripts/release.ts --signing), else best-effort.
+         signing:
+            description: "Release signing: best-effort ships a file unsigned when signing it fails, required fails the release, skip signs nothing"
+            type: choice
+            options: [best-effort, required, skip]
+            default: best-effort
 
 concurrency:
    group: ${{ github.workflow }}-${{ github.ref }}
@@ -34,6 +41,8 @@ jobs:
          - name: Compute rust source hash
            id: compute
            shell: bash
+           env:
+              SIGNING: ${{ inputs.signing }}
            run: |
               hash=$(find crates Cargo.toml Cargo.lock rust-toolchain.toml \
                       packages/natives/scripts packages/natives/package.json \
@@ -319,6 +328,8 @@ jobs:
       runs-on: ubuntu-22.04
       permissions:
          contents: write
+         id-token: write
+         attestations: write
       steps:
          - uses: actions/checkout@v4
          - name: Download release binaries
