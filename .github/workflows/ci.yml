@@ -269,8 +269,6 @@ jobs:
       runs-on: ${{ matrix.os }}
       permissions:
          contents: read
-         # The OIDC token scripts/codesign.ts reaches the Cloud KMS signing key with.
-         id-token: write
       steps:
          - uses: actions/checkout@v4
          - uses: oven-sh/setup-bun@v2
