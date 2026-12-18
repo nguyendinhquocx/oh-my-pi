@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- `flattenLine`, which collapses every whitespace run to one space and trims, moved here from `@oh-my-pi/pi-tui/text/sanitize` ([#23299](https://github.com/can1357/oh-my-pi/pull/23299) by [@pasquale95](https://github.com/pasquale95))
+
+## [19.8.1] - 2026-12-18
+
+### Fixed
+
+- Fixed `readBoundedBody` hanging on a stalled body when its abort signal was already aborted ([#23297](https://github.com/can1357/oh-my-pi/pull/23297) by [@brixtonpham](https://github.com/brixtonpham))
+
 ## [19.8.0] - 2026-12-17
 
 ### Changed
