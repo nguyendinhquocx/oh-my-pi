@@ -70,6 +70,7 @@ import type {
 	Judge,
 	Message,
 	MessageAttribution,
+	ModelDoses,
 	Model,
 	OAuthAccountIdentity,
 	ProviderLatch,
@@ -596,7 +597,7 @@ import {
 	toRestoredQueuedMessage,
 } from "./queued-messages";
 import { checkCodexBalance, logResetSpend, readResetMarker, resetLockPath, withResetFence } from "./reset-fence";
-import type { ServingModel } from "./retry-fallback-chains";
+import type { PreferredModel, ServingModel } from "./retry-fallback-chains";
 import {
 	type AdvisorCatchupOptions,
 	type AdvisorStats,
@@ -9426,6 +9427,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#recovery.retryFallbackPrimary();
 	}
 
+	/** The model a usage fallback stands in for while the session runs that fallback. */
+	get preferredModel(): PreferredModel | undefined {
+		return this.#recovery.preferredModel;
+	}
 	/** Install the interactive decision surface for reserve-triggered model changes; it waits for the user mid-turn. */
 	setUsageFallbackConfirmer(confirmer: UsageFallbackConfirmer | undefined): void {
 		this.#usageFallbackConfirmer = confirmer
@@ -9503,9 +9508,22 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	/** Set or clear one session's sampling override without changing global settings. */
 	async setSamplingOverride(parameter: SamplingParameter, value: number | undefined): Promise<void> {
 		if (this.#samplingOverrides?.[parameter] === value) return;
-		const sampling = { ...this.#samplingOverrides };
-		if (value === undefined) delete sampling[parameter];
-		else sampling[parameter] = value;
+		await this.#overrideSampling(parameter, value);
+	}
+
+	/** The neurons `/dose` set for this session, with the model they apply to. */
+	get doses(): ModelDoses | undefined {
+		return this.#samplingOverrides?.doses;
+	}
+
+	/** Dose neurons of `doses.modelId` on every later request of this session; undefined stops. */
+	async setDoses(doses: ModelDoses | undefined): Promise<void> {
+		await this.#overrideSampling("doses", doses);
+	}
+
+	async #overrideSampling<K extends keyof SamplingOverrides>(key: K, value: SamplingOverrides[K]): Promise<void> {
+		const { [key]: _replaced, ...rest } = this.#samplingOverrides ?? {};
+		const sampling: SamplingOverrides = value === undefined ? rest : { ...rest, [key]: value };
 		const manager = this.sessionManager;
 		manager.appendSamplingChange(sampling);
 		this.#samplingOverrides = sampling;
@@ -9524,6 +9542,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.agent.temperature = this.#samplingOverrides?.temperature ?? defaults.temperature;
 		this.agent.topP = this.#samplingOverrides?.topP ?? defaults.topP;
 		this.agent.topK = this.#samplingOverrides?.topK ?? defaults.topK;
+		this.agent.doses = this.#samplingOverrides?.doses;
 	}
 
 	/** Effective thinking level applied to the agent (the resolved level when `auto`). */
@@ -12494,6 +12513,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 						? getEditStore(this.#evalToolSession)
 						: (this.editStore ??= new EditStore()),
 					keepMediaFile: (absolutePath, kind) => persistSessionMediaFile(absolutePath, kind, this.sessionManager),
+					onMediaSkipped: message => this.emitNotice("warning", message, "media"),
 					signal: setupAbort.signal,
 				});
 				// Attached-file images follow images.noAutoResize for the WebP pass too; other payloads keep the cap.
@@ -15650,6 +15670,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				// conversation's advisor spend is retired with it. Clearing at the commit
 				// point keeps the status line honest even if a later step below throws.
 				this.#advisors.clearCost();
+				this.#recovery.clearActiveUsageFallback();
 				sessionTransitioned = true;
 			} finally {
 				await this.#finishBashTransition(bashTransition, sessionTransitioned);
@@ -18323,6 +18344,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				await this.#memory.resetContextForNewTranscript();
 			}
 			// The switch has committed: a rolled-back one must not write the target's journal.
+			if (switchingToDifferentSession) this.#recovery.clearActiveRetryFallback();
 			this.#persistRebuiltEvalStateContext(this.agent.state.messages);
 			if (switchingToDifferentSession || didReloadConversationChange) {
 				this.#clearSessionScopedToolState({ sameSession: !switchingToDifferentSession });
